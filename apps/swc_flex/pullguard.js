@@ -242,6 +242,7 @@ class PullGuard {
             rpm1: Math.round(rpms.length ? Math.max.apply(null, rpms) : this.rpm || 0),
             e: this.e && isNum(this.e.value) ? Math.round(this.e.value) : null, eSource: this.e ? this.e.source : null,
             level: v.level, reasons: v.reasons, peaks: v.peaks, trace: trace(p.frames),
+            ign: loadIgnition(p.frames),
         };
         this.history.unshift(rec);
         this.history = this.history.slice(0, KEEP);
@@ -252,6 +253,17 @@ class PullGuard {
     }
 
     clear() { this.history = []; this.last = null; this.save(); }
+}
+
+/** the mean ignition angle (all cylinders) of the readings above LOAD_RPM, degrees, or null (stations.js compares fuels by it) */
+function loadIgnition(frames) {
+    const vs = [];
+    frames.forEach((f) => {
+        if (!isNum(f.rpm) || f.rpm < LOAD_RPM) return;
+        const c = [f.ign1, f.ign2, f.ign3, f.ign4, f.ign5, f.ign6].filter(isNum);
+        if (c.length >= 3) vs.push(c.reduce((a, b) => a + b, 0) / c.length);
+    });
+    return vs.length >= 2 ? Math.round(vs.reduce((a, b) => a + b, 0) / vs.length * 100) / 100 : null;
 }
 
 /** the pull's readings for the charts: at most 60 points of { rpm, boost, boostT, lam, lamT, rail, railT, knock } */
@@ -266,4 +278,4 @@ function trace(frames) {
     });
 }
 
-module.exports = { PullGuard, evaluate, decode, trace, DIDS, GROUP_A, GROUP_B, GROUP_C, LIMITS, START_PEDAL, MIN_RPM, LOAD_RPM, MIN_MS };
+module.exports = { PullGuard, evaluate, decode, trace, loadIgnition, DIDS, GROUP_A, GROUP_B, GROUP_C, LIMITS, START_PEDAL, MIN_RPM, LOAD_RPM, MIN_MS };

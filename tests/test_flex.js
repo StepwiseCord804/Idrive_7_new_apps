@@ -561,6 +561,96 @@ test('pull guard: the pedal floored above 2000 rpm reads the engine unit in turn
     eq(g2.history.length, 1, 'a short one not kept');
 });
 
+/* ---------- Station Truth (stations.js) ---------- */
+const ST = require(path.join(APP, 'stations'));
+
+test('stations: the sums backwards give the added fuel\'s ethanol, with a range that shrinks for bigger fills', () => {
+    // 14 l at E12, filled to 58 l with E72: after = (12*14 + 72*44) / 58
+    const after = (12 * 14 + 72 * 44) / 58;
+    const r = ST.solve(14, 12, 58, after);
+    near(r.e, 72, 0.1, 'E85 really');
+    ok(r.err > 1 && r.err < 6, 'range ' + r.err);
+    const small = ST.solve(40, 30, 56, (30 * 40 + 72 * 16) / 56);
+    ok(small.err > r.err * 2, 'a 16 l fill is far less sure: ' + small.err + ' vs ' + r.err);
+    eq(ST.solve(30, 30, 30, 30), null, 'nothing added');
+});
+
+test('stations: a fill-up is measured after driving, once the readings settle; the station and fuel picked are kept', () => {
+    const f = memFs(); let t = 1e12;
+    const s = new ST.StationLog('/st.json', { fs: f, now: () => t, log: null }).load();
+    s.reading(12.2, t - 3600e3);                         // the last reading before (an hour earlier)
+    const fill = s.fill({ at: t, from: 14, to: 58 });
+    eq([fill.state, fill.before.e, fill.kind], ['waiting', 12.2, 'e85']);
+    s.set(fill.id, { brand: 'Circle K', n: 1, kind: 'e85' });
+    const after = (12.2 * 14 + 66 * 44) / 58;
+    // parked at the pump: still the old fuel in the line -> not taken
+    s.reading(12.2, t + 60e3); s.reading(12.4, t + 120e3);
+    eq(s.pending().state, 'waiting', 'before driving');
+    s.drive(ST.DRIVE_MS);
+    // the sensor still moving: not settled
+    s.reading(30, t + 400e3); s.reading(45, t + 450e3); s.reading(after, t + 500e3);
+    eq(s.pending().state, 'waiting', 'moving');
+    s.reading(after + 0.5, t + 560e3); s.reading(after, t + 600e3);
+    eq(s.pending().state, 'done', 'settled over 90 s');
+    near(s.pending().e, 66, 0.6, 'Circle K E85');
+    // kept, and the pick offered at the next fill
+    const s2 = new ST.StationLog('/st.json', { fs: f, now: () => t }).load();
+    eq([s2.fills.length, s2.pick.brand, s2.pending().state], [1, 'Circle K', 'done']);
+    const list = s2.stations([]);
+    eq([list.length, list[0].name, list[0].measured, Math.round(list[0].e)], [1, 'Circle K', 1, 66]);
+});
+
+test('stations: no reading before, a small top-up, a mixed fill and impossible numbers say why; a second fill needs its own reading before', () => {
+    let t = 1e12;
+    const s = new ST.StationLog('/x', { fs: memFs(), now: () => t });
+    eq(s.fill({ at: t, from: 20, to: 50 }).state, 'nobefore');
+    s.reading(40, t + 1000);                             // a reading after that fill isn't "before" the next one... unless it is
+    t += 86400e3;
+    const small = s.fill({ at: t, from: 40, to: 50 });   // 10 l
+    s.drive(ST.DRIVE_MS); [0, 60, 120].forEach((d) => s.reading(46, t + 300e3 + d * 1000));
+    eq(small.state, 'small', small.why);
+    t += 86400e3;
+    s.reading(46, t - 1000);
+    const mixed = s.fill({ at: t, from: 15, to: 55 });
+    s.set(mixed.id, { brand: 'Shell', kind: 'mixed' });
+    s.drive(ST.DRIVE_MS); [0, 60, 120].forEach((d) => s.reading(30, t + 300e3 + d * 1000));
+    eq(mixed.state, 'mixed');
+    s.set(mixed.id, { kind: 'pump' });                   // the driver corrects it: measured now
+    eq(mixed.state, 'done'); near(mixed.e, (30 * 55 - 46 * 15) / 40, 0.2);
+    t += 86400e3;
+    s.reading(30, t - 1000);
+    const odd = s.fill({ at: t, from: 20, to: 60 });
+    s.drive(ST.DRIVE_MS); [0, 60, 120].forEach((d) => s.reading(95, t + 300e3 + d * 1000));
+    eq(odd.state, 'odd', 'E95 after E30 + 40 l is past E100');
+});
+
+test('stations: timing per station from Pull Guard\'s pulls on its fuel, against pulls at a similar E%', () => {
+    let t = 0;
+    const s = new ST.StationLog('/x', { fs: memFs(), now: () => t });
+    const D = 86400e3;
+    const fills = [[1, 'Shell'], [2, 'Circle K'], [3, 'Shell']].map(([d, brand]) => {
+        t = d * D; s.reading(50, t - 1000);
+        const f = s.fill({ at: t, from: 15, to: 55 }); s.set(f.id, { brand, kind: 'e85' }); return f;
+    });
+    const pulls = [];
+    fills.forEach((f) => { for (let k = 0; k < 3; k++) pulls.push({ at: f.at + (k + 1) * 3600e3, e: 60, ign: f.brand === 'Circle K' ? 9 : 11, peaks: { knock: f.brand === 'Circle K' ? 3 : 0 } }); });
+    pulls.push({ at: 3 * D + 7200e3, e: 15, ign: 4, peaks: { knock: 0 } });   // E15: not compared with E60 pulls
+    const list = s.stations(pulls), ck = list.find((x) => x.brand === 'Circle K'), sh = list.find((x) => x.brand === 'Shell');
+    near(ck.timing.d, -2, 0.01, 'Circle K pulls 2 degrees less');
+    eq([ck.timing.pulls, ck.timing.knock], [3, 3]);
+    ok(sh.timing.d > 0, 'Shell above the others');
+    // the mean ignition a pull keeps
+    near(PG.loadIgnition([{ rpm: 3000, ign1: 10, ign2: 10, ign3: 12, ign4: 12, ign5: 11, ign6: 11 }, { rpm: 4000, ign1: 12, ign2: 12, ign3: 12, ign4: 12, ign5: 12, ign6: 12 }, { rpm: 1500, ign1: 0 }]), 11.5, 0.001);
+});
+
+test('tank: a fill-up seen is handed on with the levels before and after it', () => {
+    let seen = null, t = 0;
+    const l = new TankLearner('/t', { fs: memFs(), now: () => t, onFill: (f) => { seen = f; } });
+    const hold = (lv) => { l.feed(lv, t); t += HOLD_MS + 1000; l.feed(lv, t); t += 1000; };
+    hold(25); hold(18); hold(52);              // (driven down to 18 l, then filled)
+    eq([seen.from, seen.to], [18, 52]);
+});
+
 (async () => {
     for (const [name, fn] of tests) {
         try { await fn(); console.log('ok   ' + name); } catch (e) { failures++; console.log('FAIL ' + name + '\n     ' + (e && e.message || e)); }

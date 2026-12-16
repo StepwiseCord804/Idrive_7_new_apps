@@ -48,6 +48,8 @@ kit that feeds the DME: **MHD**, **bootmod3** or any other. Its pages:
   lists PID 52 as supported (OBD `01 40`): that shows whether your tune switched the value on.
 - **Pulls (Pull Guard):** a verdict after every full-throttle pull, **OK**, **WATCH** or **STOP**, with the
   reasons, tagged with the E% of the fuel in the tank. See below.
+- **Stations (Station Truth):** how much ethanol each station's fuel really had, measured by the car at
+  every fill-up, and whether the DME pulls timing on it. See below.
 
 **Pull Guard.** With the Flex Fuel screen open, a pull starts when the pedal goes past 95 % above 2000 rpm
 (the car's own pedal and engine speed broadcasts; nothing is asked for that) and ends when the pedal stays
@@ -77,6 +79,35 @@ a car yet**, and a tune can change what's normal. This is a warning light, not a
 ![The Pulls page on sample data: a WATCH for rail pressure at E38](docs/swc_flex-pulls.png)
 
 *The Pulls page on sample data (the demo's pull at E38, rail pressure falling short at the top).*
+
+**Station Truth.** E85 at the pump can be anything from about E51 to E83, and the label rarely says. The car
+can measure it: at a fill-up (the tank learner sees the fuel level rise 8 l or more) the tank held F litres
+at E% b (the last reading before the fill) and holds T litres after it; once the new fuel reaches the sensor
+it reads a. The fuel added then had
+
+    (a × T − b × F) ÷ (T − F)   % ethanol
+
+with a range from the fuel gauge (±2 l each side) and the sensor (±2 %). How to get one:
+
+1. Open Flex Fuel before you fill up (or any time since the last fill-up): that is the reading before.
+2. Fill up with one fuel, 15 l or more (smaller top-ups give a range too wide to say anything).
+3. On the Stations page, pick the station (brand and a number, for two of the same brand) and what went in
+   (E85, pump fuel or both). The last station picked is offered first.
+4. Drive with Flex Fuel open: after 4 minutes of driving (the fuel line still holds the old fuel) and
+   readings that agree within 1.5 % for 90 s, the result shows, e.g. **E64 ± 4 %, the E85 you added**.
+
+*Your stations* lists each one with its fills averaged (weighted by how sure each was), the range seen,
+and **timing**: Pull Guard's pulls on that station's fuel (between that fill-up and the next) against your
+other pulls at a similar E% (within 8 %), as the DME's mean ignition angle above 2500 rpm, with the mean
+knock retard. *Use* sets *Ethanol in the station's E85* (Fill-up page) to what that station really sold.
+A mixed fill (E85 and pump fuel together) is kept but not measured: the two can't be told apart. The car's
+position isn't read (no position signal is known on this head unit), so the station is picked by hand.
+The last 200 fill-ups are kept (`stations.json`). The fuel gauge and the sensor's lag are the weak points:
+one fill-up says roughly, a few say well.
+
+![The Stations page on sample data](docs/swc_flex-stations.png)
+
+*The Stations page on sample data (the buttons to pick the station and fuel are drawn on the car only).*
 
 **Where E% comes from.** The kit's sensor feeds the DME, and the app asks the DME (address 0x12) in two
 standard ways. They are the same for every tune: neither MHD nor bootmod3 documents a way of its own
