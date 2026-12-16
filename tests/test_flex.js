@@ -692,6 +692,53 @@ test('stations: with GPS, a fill-up at a known place picks its station by itself
     eq([ck1.name, ck2.name], ['Circle K', 'Circle K 2']);
 });
 
+const SC = require(path.join(APP, 'sendcheck'));
+
+test('send check: WAIT until the oil has been hot 5 min, then READY; the first failing check is the reason', () => {
+    let t = 0;
+    const s = new SC.SendCheck({ now: () => t });
+    eq(s.state().level, 'unknown', 'no oil temperature');
+    const warm = { coolant: 90, outside: 15, iat: 25, e: 40, target: 40, blendSettling: false, tyres: { FL: 1, FR: 1, RL: 1, RR: 1 } };
+    s.update(Object.assign({ oil: 70 }, warm));
+    eq([s.state().level, s.state().head], ['wait', 'oil 70 °C, 90 °C wanted']);
+    s.update({ oil: 92 }); t += 60000; s.update({ oil: 93 });
+    eq(s.state().head, 'oil hot 4 more min');
+    t += 4 * 60000; s.update({ oil: 95 });
+    eq([s.state().level, s.state().head], ['ready', '']);
+    s.update({ oil: 85 }); s.update({ oil: 95 });                  // dipped: the 5 min start again
+    eq(s.state().level, 'wait');
+    t += SC.HOT_MS;
+    s.update({ blendSettling: true, blendLeftMin: 3 });
+    eq(s.state().head, 'blend settling, ~3 min driving');
+    s.update({ blendSettling: false, iat: 45 });                     // 30 over outside: heat-soaked
+    eq(s.state().head, 'intake air 45 °C, heat-soaked');
+    s.update({ iat: 32 });                                           // 17 over: warm, still ready
+    eq([s.state().level, s.state().head], ['ready', 'intake air warm']);
+    s.update({ iat: 25, lastPull: { at: t - 60000, level: 'stop', reasons: [{ text: 'knock retard 6.4°' }] } });
+    eq(s.state().head, 'last pull STOP: knock retard 6.4°');
+    s.update({ lastPull: { at: t - 25 * 3600000, level: 'stop', reasons: [] } });   // yesterday's: not held against today
+    eq(s.state().level, 'ready');
+    s.update({ tyres: { FL: 1, FR: 0.88, RL: 1, RR: 1 } });
+    eq(s.state().head, 'FR tyre at 88 % of its target');
+    s.update({ tyres: {}, e: 30 });                                  // E30 against target E40: watch only
+    eq([s.state().level, s.state().head], ['ready', 'E30, target E40']);
+});
+
+test('send check: lessons from the pulls that kept the checks, the most telling first; Pull Guard keeps the checks with each pull', async () => {
+    eq(SC.lessons([{ level: 'ok', ctx: { oil: 'ok' } }]).rows.length, 0, 'too few');
+    const ps = [];
+    for (let i = 0; i < 10; i++) ps.push({ level: i < 3 ? 'stop' : 'ok', ctx: { oil: i < 4 ? 'wait' : 'ok', blend: i === 9 ? 'wait' : 'ok', coolant: 'ok', intake: 'ok', tyres: 'ok', target: 'ok' } });
+    const L = SC.lessons(ps);
+    eq(L.n, 10);
+    eq([L.rows[0].key, L.rows[0].off, L.rows[0].on], ['oil', { n: 4, bad: 3 }, { n: 6, bad: 0 }]);
+    // Pull Guard: the context as the pull began, kept in its record
+    const f = memFs(); let t = 0;
+    const g = new PG.PullGuard({ read: () => new Promise((res) => setImmediate(() => res(null))), now: () => t, file: '/p.json', fs: f, context: () => ({ oil: 'wait' }) });
+    g.signal({ pedal: 100, rpm: 3000 }); t += 2000; g.signal({ pedal: 10, rpm: 5000 }); t += 400; g.signal({ pedal: 10 });
+    await new Promise((res) => setTimeout(res, 20));
+    eq(g.last.ctx, { oil: 'wait' });
+});
+
 test('tank: a fill-up seen is handed on with the levels before and after it', () => {
     let seen = null, t = 0;
     const l = new TankLearner('/t', { fs: memFs(), now: () => t, onFill: (f) => { seen = f; } });

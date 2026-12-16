@@ -175,6 +175,7 @@ class PullGuard {
         this.file = o.file || null;
         this.fs = o.fs || require('fs');
         this.log = o.log || null;
+        this.context = o.context || null;   // () -> what else was true as a pull began (Send Check's gates), kept with it
         this.history = [];
         this.last = null;
         this.e = null;
@@ -209,7 +210,9 @@ class PullGuard {
     }
 
     begin(t) {
-        this.pull = { start: t, frames: [], lowSince: null, round: 0, rpm0: this.rpm };
+        let ctx = null;
+        try { ctx = this.context ? this.context() : null; } catch (e) { ctx = null; }
+        this.pull = { start: t, frames: [], lowSince: null, round: 0, rpm0: this.rpm, ctx };
         this.active = true;
         if (this.log) this.log.info('pull guard: pull at ' + Math.round(this.rpm) + ' rpm');
         this.loop();
@@ -243,6 +246,7 @@ class PullGuard {
             e: this.e && isNum(this.e.value) ? Math.round(this.e.value) : null, eSource: this.e ? this.e.source : null,
             level: v.level, reasons: v.reasons, peaks: v.peaks, trace: trace(p.frames),
             ign: loadIgnition(p.frames),
+            ctx: p.ctx || undefined,
         };
         this.history.unshift(rec);
         this.history = this.history.slice(0, KEEP);

@@ -46,6 +46,9 @@ kit that feeds the DME: **MHD**, **bootmod3** or any other. Its pages:
 - **History:** E% over the last 1 to 365 days (setting), lowest and highest.
 - **Source:** what the DME answered to each way of asking, with the raw bytes, and whether the DME
   lists PID 52 as supported (OBD `01 40`): that shows whether your tune switched the value on.
+- **Ready (Send Check):** one word, **READY** or **WAIT**, and the one reason holding the engine back from a
+  hard pull right now (oil not hot long enough, blend still settling after a fill-up, heat-soaked intake air,
+  the last pull's STOP, a low tyre). See below.
 - **Pulls (Pull Guard):** a verdict after every full-throttle pull, **OK**, **WATCH** or **STOP**, with the
   reasons, tagged with the E% of the fuel in the tank. See below.
 - **Stations (Station Truth):** how much ethanol each station's fuel really had, measured by the car at
@@ -79,6 +82,30 @@ a car yet**, and a tune can change what's normal. This is a warning light, not a
 ![The Pulls page on sample data: a WATCH for rail pressure at E38](docs/swc_flex-pulls.png)
 
 *The Pulls page on sample data (the demo's pull at E38, rail pressure falling short at the top).*
+
+**Send Check.** For the track and the drag strip: engine protection, never a prompt (it has no countdown
+and never asks for a pull). The checks, in this order; the first one that fails is the reason shown:
+
+| Check | READY when | From |
+|---|---|---|
+| Oil hot | 90 °C or more, held 5 minutes | the car's oil temperature |
+| Coolant warm | 80 °C or more | the car's coolant temperature |
+| Blend settled | the last fill-up's fuel has reached the sensor (Station Truth no longer measuring) | Flex Fuel |
+| Intake air cool | under 25 °C over the outside air and under 60 °C (15 °C over: a note) | the DME's intake air (580F) |
+| Last pull clean | no STOP from Pull Guard in the last 24 hours (a WATCH: a note) | Pull Guard |
+| Tyres at pressure | each tyre 90 % of the car's own target or more (under 95 %: a note) | the tyre pressure unit |
+| E% on target | within 5 % of the Fill-up page's target (a note only: the tune adapts) | Flex Fuel |
+
+A check without data (no tyre unit, no reading yet) is skipped; without the oil temperature there is no
+verdict. Each pull Pull Guard records keeps the checks as they were when it began, and from 5 such pulls on
+*What your pulls say* lists, for each check, how often pulls made while it failed went WATCH or STOP, against
+the others: which checks matter on this car. While driving only the word and its reason show; the checks
+and the lessons when the car stops. The intake air is one more short read of the DME with each E% reading,
+while the screen shows (Pull Guard's setting turns it off too); the tyre pressures are read only then.
+
+![The Ready page on sample data](docs/swc_flex-ready.png)
+
+*The Ready page on sample data: warm engine, blend still settling after a fill-up.*
 
 **Station Truth.** E85 at the pump can be anything from about E51 to E83, and the label rarely says. The car
 can measure it: at a fill-up (the tank learner sees the fuel level rise 8 l or more) the tank held F litres

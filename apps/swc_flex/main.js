@@ -40,8 +40,9 @@ const { History } = require('./history');
 const { TankLearner } = require('./tank');
 
 const W = 1600, H = 520;
-const TABS = ['Ethanol', 'Fill-up', 'History', 'Source', 'Find', 'Pulls', 'Stations'];
-const PG_E = 0, PG_FILL = 1, PG_HIST = 2, PG_SRC = 3, PG_FIND = 4, PG_PULL = 5, PG_ST = 6;
+const TABS = ['Ethanol', 'Fill-up', 'History', 'Source', 'Find', 'Ready', 'Pulls', 'Stations'];
+const PG_E = 0, PG_FILL = 1, PG_HIST = 2, PG_SRC = 3, PG_FIND = 4, PG_READY = 5, PG_PULL = 6, PG_ST = 7;
+const SC = require('./sendcheck');
 const ST = require('./stations');
 const { Position } = require('./position');
 const PG = require('./pullguard');
@@ -186,6 +187,7 @@ mgu.run({
             // (one request at a time on the link, as every read; never longer than 1.2 s)
             read: (dids) => Promise.race([link.readMany(DME, dids, 600), new Promise((res) => setTimeout(() => res(null), 1200))]),
             file: path.join(ctx.dataDir, 'pulls.json'), log,
+            context: () => sendFeed().snapshot(),           // Send Check's gates as the pull began: its lessons
         });
         // the car's own broadcasts start and end a pull (nothing asked); the engine unit is read only while this screen
         // shows, not in Stop all, not in the demo, and with the setting on
@@ -203,7 +205,53 @@ mgu.run({
         }, log).then((s) => log.info('pull guard: pedal ' + (s.error ? 'not available: ' + s.error : 'subscribed')));
         ctx.signals.watch('de.bmw.infotainment.vehicle.CDS', '1', {
             statusEngineSpeed2: (v) => { const r = v && Number(v.actualValueRPMEngineCrankshaft); if (isNum(r) && r !== 65535) feedGuard({ rpm: r * 0.25 }); },
-        }, log).then((s) => log.info('pull guard: engine speed ' + (s.error ? 'not available: ' + s.error : 'subscribed')));
+            // oil and coolant, as Warm-Up reads them (+ -48, 255 none): Send Check
+            statusEngineTemperature: (v) => {
+                const o = v && v.temperatureEngineOilDrive, c = v && v.temperatureEngineDrive;
+                send.update({ oil: isNum(o) && o !== 255 ? o - 48 : null, coolant: isNum(c) && c !== 255 ? c - 48 : null });
+            },
+        }, log, { pollMs: 10000 }).then((s) => log.info('pull guard: engine speed ' + (s.error ? 'not available: ' + s.error : 'subscribed')));
+
+        /* ---------- Send Check (sendcheck.js): READY or WAIT for a hard pull, and why ---------- */
+        const send = new SC.SendCheck();
+        ctx.signals.watch('de.bmw.infrastructure.EnvironmentalInformation', '1', {
+            ExteriorTemperature: (v) => { const r = v && v.temperatureExterior; if (isNum(r) && r !== 255) send.update({ outside: r * 0.5 - 40 }); },
+        }, log).then((s) => log.info('send check: outside temperature ' + (s.error ? 'not available: ' + s.error : 'subscribed')));
+        // tyres against the car's own targets (as Warm-Up reads them): only while the screen shows
+        const tyreP = {}, tyreT = {};
+        const tyreKey = (o, pre, k) => { const r = o && o[pre + k + 'H']; return isNum(r) && r > 0 && r < 65532 ? r : null; };
+        let tyreSub = null;
+        function watchTyres(on) {
+            if (on && !tyreSub) {
+                tyreSub = Promise.resolve(ctx.signals.watch('de.bmw.infotainment.vehicle.TPMS', '1', {
+                    statusTyrePressure: (v) => ['FL', 'FR', 'RL', 'RR'].forEach((k) => { tyreP[k] = tyreKey(v, 'actualValuePressureTyre', k); }),
+                    statusTargetTyrePressure: (v) => ['FL', 'FR', 'RL', 'RR'].forEach((k) => { tyreT[k] = tyreKey(v, 'targetPressureTyre', k); }),
+                }, log, { pollMs: 10000 })).catch((e) => { log.warn('tyres: ' + (e && e.message || e)); return null; });
+            }
+            if (!on && tyreSub) { const w = tyreSub; tyreSub = null; w.then((r) => r && r.shutdown && r.shutdown()).catch(() => {}); }
+        }
+        let iat = null, iatAt = 0;          // the DME's intake air (580F), read with E% while the screen shows
+        /** everything Send Check weighs, now; in the demo a warm car whose blend is still settling */
+        function sendFeed() {
+            if (demo()) {
+                const d = new SC.SendCheck({ now: () => 1e12 });
+                d.update({ oil: 96, coolant: 92, outside: 14, iat: 31, e: 52, target: num('target', 30) + 20, blendSettling: true, blendLeftMin: 3,
+                    lastPull: guardDemoLast(), tyres: { FL: 1, FR: 0.99, RL: 0.98, RR: 0.99 } });
+                d.hotSince = 1e12 - SC.HOT_MS;
+                return d;
+            }
+            const f = stations.pending(), r = reading();
+            const tyres = {};
+            ['FL', 'FR', 'RL', 'RR'].forEach((k) => { if (isNum(tyreP[k]) && isNum(tyreT[k])) tyres[k] = tyreP[k] / tyreT[k]; });
+            return send.update({
+                iat: Date.now() - iatAt < 60000 ? iat : null,
+                e: r && !r.manual ? r.value : null, target: num('target', 30),
+                blendSettling: !!(f && f.state === 'waiting' && Date.now() - f.at < 24 * 3600000),
+                blendLeftMin: f ? Math.ceil(Math.max(0, ST.DRIVE_MS - f.driven) / 60000) : null,
+                lastPull: guard.history[0] || null, tyres,
+            });
+        }
+        const guardDemoLast = () => ({ at: 1e12 - 3600000, level: 'ok', reasons: [] });
 
         /* ---------- reading: only while the screen shows, and never during Stop all ---------- */
         let shown = false, timer = null, panic = false, busy = false;
@@ -229,6 +277,11 @@ mgu.run({
                     }
                     const cur = reader.current();
                     if (cur && cur.at > Date.now() - 1000 && sourceSet() !== 'manual') stations.reading(cur.value, cur.at);
+                    // the intake air for Send Check (one short request with the E% one)
+                    if (settings.get('pullGuard') !== false && !guard.active) {
+                        const f = PG.decode(await Promise.race([link.readMany(DME, [0x580F], 600), new Promise((res) => setTimeout(() => res(null), 1200))]));
+                        if (isNum(f.iat)) { iat = f.iat; iatAt = Date.now(); }
+                    }
                     const c = sourceSet() === 'manual' ? { value: num('manualE', 10), at: Date.now() } : cur;
                     if (c && c.at > Date.now() - 1000) history.add(c.value, c.at);
                 }
@@ -240,6 +293,7 @@ mgu.run({
         function show(on) {
             if (on === shown) return;
             shown = on;
+            watchTyres(on);
             if (!on && guard.active) guard.end(Date.now());     // (the screen went: the pull's reading stops, what it has counts)
             if (on) { if (!timer) timer = setTimeout(tick, 0); } else {
                 if (timer) { clearTimeout(timer); timer = null; }
@@ -720,6 +774,50 @@ mgu.run({
             cv.text('Timing: the DME\'s ignition angle in Pull Guard\'s pulls on that fuel, against your other pulls at a similar E%.', 808, Q.y + Q.h - 20, 16, t.dim, { literal: true });
         }
 
+
+        /* ---------- Ready (Send Check) ---------- */
+        function drawReady(cv, t) {
+            const bottom = G.pageBottom(cv), st = sendFeed().state();
+            const green = '#2fd27a', col = (lv) => (lv === 'wait' ? t.warn : lv === 'watch' ? t.warn : lv === 'ok' ? green : t.dim);
+            const P = G.panel(cv, t, 24, G.TOP, 744, bottom - G.TOP - 8, 'Ready for a hard pull?');
+            const word = st.level === 'ready' ? 'READY' : st.level === 'wait' ? 'WAIT' : 'NO DATA';
+            cv.text(word, 48, G.TOP + 190, 124, st.level === 'ready' ? green : st.level === 'wait' ? t.warn : t.dim, { font: 'bold' });
+            cv.text(st.head || (st.level === 'ready' ? 'every check passes' : ''), 52, G.TOP + 240, 28, st.level === 'ready' && !st.head ? t.dim : t.text, { literal: true });
+            cv.text('Engine protection for the track and the drag strip: it never asks for a pull,', 52, P.y + P.h - 52, 18, t.dim);
+            cv.text('only says whether the engine is ready. Checks read while this screen shows.', 52, P.y + P.h - 26, 18, t.dim);
+            // the checks and the lessons: when stopped (the word alone while driving)
+            const Q = G.panel(cv, t, 784, G.TOP, 792, bottom - G.TOP - 8, 'The checks');
+            if (parked.moving()) { cv.text('The checks and what your pulls taught show when the car stops', 808, G.TOP + 120, 22, t.dim); return; }
+            st.gates.forEach((g, i) => {
+                const y = G.TOP + 80 + i * 34;
+                cv.roundRect(808, y - 14, 14, 14, 7, col(g.level));
+                cv.text(g.label, 836, y, 22, g.level === 'unknown' ? t.dim : t.text, { literal: true });
+                cv.text(g.value, 1100, y, 22, col(g.level), { font: 'bold', literal: true });
+                if (g.why && g.level !== 'ok') cv.text(g.why, 1240, y, 16, t.dim, { literal: true });
+            });
+            const L = SC.lessons(demo() ? demoLessonPulls() : guard.history), y0 = G.TOP + 80 + st.gates.length * 34 + 10;
+            cv.text('WHAT YOUR PULLS SAY', 808, y0, 15, t.dim, { font: 'bold', spacing: 1.5 });
+            if (!L.rows.length) {
+                cv.text(L.n < SC.LESSON_MIN ? 'Learning: ' + L.n + ' of ' + SC.LESSON_MIN + ' pulls with the checks kept so far' : 'No pull yet made with a check failing', 808, y0 + 32, 19, t.dim, { literal: true });
+                return;
+            }
+            const pct = (x) => (x.n ? Math.round(x.bad / x.n * 100) + ' %' : '--');
+            L.rows.slice(0, Math.max(1, Math.floor((Q.y + Q.h - y0 - 14) / 28))).forEach((r, i) => {
+                cv.text(r.fail + ': ' + r.off.bad + ' of ' + r.off.n + ' pulls went WATCH or STOP (' + pct(r.off) + '); otherwise ' + pct(r.on),
+                    808, y0 + 30 + i * 28, 18, r.off.n && r.off.bad / r.off.n > (r.on.n ? r.on.bad / r.on.n : 0) + 0.25 ? t.warn : t.text, { literal: true });
+            });
+        }
+        // the demo's lessons: pulls with hot oil mostly clean, the ones made with the blend settling often not
+        function demoLessonPulls() {
+            const ps = [];
+            for (let i = 0; i < 14; i++) {
+                const settling = i % 4 === 0, cold = i % 5 === 1;
+                ps.push({ level: settling ? (i % 8 === 0 ? 'stop' : 'watch') : cold ? (i % 2 ? 'watch' : 'ok') : 'ok',
+                    ctx: { oil: cold ? 'wait' : 'ok', coolant: 'ok', blend: settling ? 'wait' : 'ok', intake: i === 6 ? 'watch' : 'ok', pull: 'ok', tyres: 'ok', target: 'ok' } });
+            }
+            return ps;
+        }
+
         /* ---------- frame ---------- */
         let page = 0;
         // the Find page's list, when it holds more than fit (drawFind sets the box)
@@ -740,6 +838,7 @@ mgu.run({
             else if (page === PG_FIND) drawFind(cv, t);
             else if (page === PG_PULL) drawPulls(cv, t);
             else if (page === PG_ST) drawStations(cv, t);
+            else if (page === PG_READY) drawReady(cv, t);
             else drawSource(cv, t);
             G.frame(cv, t, TABS, page, [demo() && { text: 'DEMO' }]);
             await ui.image('MAIN_GFX', cv);
