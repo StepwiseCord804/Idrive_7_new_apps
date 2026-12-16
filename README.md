@@ -91,8 +91,11 @@ with a range from the fuel gauge (±2 l each side) and the sensor (±2 %). How t
 
 1. Open Flex Fuel before you fill up (or any time since the last fill-up): that is the reading before.
 2. Fill up with one fuel, 15 l or more (smaller top-ups give a range too wide to say anything).
-3. On the Stations page, pick the station (brand and a number, for two of the same brand) and what went in
-   (E85, pump fuel or both). The last station picked is offered first.
+3. The station: where the car stood at the fill-up, from the car's own GPS (the navigation's
+   positioning service). At a place you filled up before, the station is picked by itself. At a new
+   place, pick the brand once on the Stations page (and what went in: E85, pump fuel or both); a second
+   place of the same brand gets the next number (Shell 2). Without a GPS fix (an underground garage, or a
+   car without the service) pick the station by hand; the last one picked is offered first.
 4. Drive with Flex Fuel open: after 4 minutes of driving (the fuel line still holds the old fuel) and
    readings that agree within 1.5 % for 90 s, the result shows, e.g. **E64 ± 4 %, the E85 you added**.
 
@@ -100,8 +103,19 @@ with a range from the fuel gauge (±2 l each side) and the sensor (±2 %). How t
 and **timing**: Pull Guard's pulls on that station's fuel (between that fill-up and the next) against your
 other pulls at a similar E% (within 8 %), as the DME's mean ignition angle above 2500 rpm, with the mean
 knock retard. *Use* sets *Ethanol in the station's E85* (Fill-up page) to what that station really sold.
-A mixed fill (E85 and pump fuel together) is kept but not measured: the two can't be told apart. The car's
-position isn't read (no position signal is known on this head unit), so the station is picked by hand.
+The list also says how far each station is from where the car is now (*here* within 150 m). A mixed fill
+(E85 and pump fuel together) is kept but not measured: the two can't be told apart.
+
+**GPS.** The fix comes from `de.bmw.infotainment.navigation.positioning.Positioning` (instance
+`Main_Instance`): `currentLocation` (the navigation's map-matched position, WGS-84 degrees), and
+`rawPositionData` (the receiver's own fix) when that is missing, invalid or more than 2 s old. The
+interface and field names are the ones [bmw-hud-nav](https://github.com/bigfu-99/bmw-hud-nav) (MIT)
+reads; their values' layout isn't documented, so the coordinates are looked for in any of the ways a
+struct can nest them, and a fix marked invalid, no fix or 0,0 is dropped. It is declared optional: a car
+whose firmware doesn't have it still installs the app, and the station is then picked by hand. Read every
+5 s; a fill-up takes the last fix of the 10 minutes before it. **Not checked on a car yet**: the log says
+`GPS: fix received` once one arrives, or `GPS not available: ...`. The positions stay on the head unit, in
+`stations.json` with the fill-ups, rounded to about 10 cm; nothing is sent anywhere.
 The last 200 fill-ups are kept (`stations.json`). The fuel gauge and the sensor's lag are the weak points:
 one fill-up says roughly, a few say well.
 

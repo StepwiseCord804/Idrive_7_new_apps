@@ -15,21 +15,25 @@
  * Only fills of MIN_ADD litres or more of one fuel are measured (a small top-up gives a range too wide to say
  * anything); a mixed fill (E85 and pump fuel together) is kept but not measured.
  *
- * The station: the car's position isn't read (no position signal is known on this head unit), so the driver
- * picks it on the Stations page: a brand from BRANDS and a number (Shell 1, Shell 2: two Shells), and what went
- * in (E85, pump fuel, both). The last station picked is offered first.
+ * The station: where the car stood at the fill-up (position.js, the navigation's GPS fix), kept with the fill.
+ * A fill within NEAR_M of an earlier one is the same station: its brand, number and fuel are picked by
+ * themselves. At a new place the driver picks the brand from BRANDS on the Stations page (the number then
+ * tells two of the same brand apart: the next free one for a new place); without a fix (no GPS, a garage) the
+ * last station picked is offered first and the driver can change it.
  *
  * Timing: Pull Guard's pulls (pullguard.js; each keeps its mean ignition angle above 2500 rpm, ign, and its E%)
  * between this fill and the next belong to this fill's fuel. Against the pulls of other fills at a similar E%
  * (within TIMING_E), a station's fuel that makes the DME pull timing shows as fewer degrees.
  *
  *   const s = new StationLog(file, { fs, log, now }).load()
- *   s.fill({ at, from, to })         tank.js saw a fill-up (litres held before and after)
+ *   s.fill({ at, from, to, pos })    tank.js saw a fill-up (litres held before and after; pos: { lat, lon } or none)
  *   s.reading(e, at)                 a sensor reading of E% (not one set by hand, not the demo)
  *   s.drive(ms)                      the car drove this long (counted once a fill waits for its reading)
  *   s.set(id, { brand, n, kind })    what the driver picked for a fill
  *   s.pending()                      the newest fill, or null
- *   s.stations(pulls)                [{ key, brand, n, name, kind, fills, measured, e, err, last, timing }], most used first
+ *   s.stations(pulls, here)          [{ key, brand, n, name, kind, fills, measured, e, err, last, timing, pos, m }], most used
+ *                                    first (m: metres from here, a { lat, lon }, when both are known)
+ *   s.near(pos)                      the earlier fill at that place (within NEAR_M), or null
  *   s.fills                          newest first: { id, at, from, to, before, after, brand, n, kind, state, e, err, why }
  */
 const FILL_L = 8;                         // as tank.js
@@ -45,6 +49,8 @@ const TIMING_E = 8;                       // pulls of other fills within this ma
 const BRANDS = ['Shell', 'BP', 'Esso', 'Exxon', 'Mobil', 'Chevron', 'Texaco', 'Sunoco', 'Marathon', 'Valero', 'Phillips 66',
     'Speedway', 'Circle K', 'Sheetz', 'Wawa', 'QuikTrip', 'Costco', 'Kroger', 'Aral', 'Total', 'Jet', 'Q8', 'OMV', 'Other'];
 const KINDS = { e85: 'E85', pump: 'pump fuel', mixed: 'both' };
+const NEAR_M = 150;                       // a fill-up this close to an earlier one: the same station
+const { distance } = require('./position');
 
 const isNum = (x) => typeof x === 'number' && isFinite(x);
 const r1 = (x) => Math.round(x * 10) / 10;
@@ -97,8 +103,12 @@ class StationLog {
         if (prev && prev.state === 'waiting') { prev.state = 'noafter'; prev.why = 'no settled reading before the next fill-up (drive with Flex Fuel open after filling)'; }
         const before = this.last && this.last.at < at && at - this.last.at < BEFORE_MAX_MS && (!prev || this.last.at > prev.at) ? this.last : null;
         const p = this.pick || {};
-        const f = { id: at, at, from, to, before, after: null, readings: [], driven: 0,
-            brand: p.brand || null, n: p.n || 1, kind: p.kind || 'e85', picked: false, state: 'waiting', e: null, err: null, why: null };
+        const pos = o.pos && isNum(o.pos.lat) && isNum(o.pos.lon) ? { lat: Math.round(o.pos.lat * 1e6) / 1e6, lon: Math.round(o.pos.lon * 1e6) / 1e6 } : null;
+        const f = { id: at, at, from, to, pos, before, after: null, readings: [], driven: 0,
+            brand: p.brand || null, n: p.n || 1, kind: p.kind || 'e85', picked: false, auto: false, state: 'waiting', e: null, err: null, why: null };
+        // a known place: the station there, by itself
+        const known = pos && this.near(pos);
+        if (known) { f.brand = known.brand; f.n = known.n; f.kind = known.kind; f.picked = true; f.auto = true; } else if (pos && f.brand) f.n = this.numberFor(f.brand, pos);
         if (!before) { f.state = 'nobefore'; f.why = 'no E% reading from before this fill-up (open Flex Fuel before you fill up)'; }
         this.fills.unshift(f);
         this.fills = this.fills.slice(0, KEEP);
@@ -142,14 +152,35 @@ class StationLog {
     set(id, o) {
         const f = this.fills.find((x) => x.id === id);
         if (!f) return null;
-        if (o.brand !== undefined) f.brand = o.brand;
+        if (o.brand !== undefined) { f.brand = o.brand; if (o.n === undefined && f.pos && f.brand) f.n = this.numberFor(f.brand, f.pos, f.id); }
         if (o.n !== undefined) f.n = Math.max(1, Math.min(9, Math.round(o.n)));
+        f.auto = false;
         if (o.kind !== undefined && KINDS[o.kind]) f.kind = o.kind;
         f.picked = true;
         this.pick = { brand: f.brand, n: f.n, kind: f.kind };
         this.check(f);
         this.save();
         return f;
+    }
+
+    /** the latest earlier fill with a station within NEAR_M of pos (not fill `but`) */
+    near(pos, but) {
+        if (!pos) return null;
+        let best = null, bm = NEAR_M;
+        this.fills.forEach((f) => {
+            if (f.id === but || !f.pos || !f.brand) return;
+            const m = distance(pos, f.pos);
+            if (m <= bm) { best = f; bm = m; }
+        });
+        return best;
+    }
+    /** the number for a brand at pos: the one it has there already, else the next free one (another place) */
+    numberFor(brand, pos, but) {
+        const same = this.fills.filter((f) => f.id !== but && f.brand === brand);
+        const here = same.find((f) => f.pos && distance(pos, f.pos) <= NEAR_M);
+        if (here) return here.n;
+        const used = same.filter((f) => f.pos).map((f) => f.n);
+        return used.length ? Math.min(9, Math.max.apply(null, used) + 1) : 1;
     }
 
     /** the fill's result from what it has */
@@ -166,7 +197,7 @@ class StationLog {
     }
 
     /** each station's fills: the measured ones averaged (weighted by 1/err^2), and its pulls' timing */
-    stations(pulls) {
+    stations(pulls, here) {
         const by = new Map();
         this.fills.forEach((f) => {
             if (!f.brand) return;
@@ -174,6 +205,7 @@ class StationLog {
             if (!by.has(key)) by.set(key, { key, brand: f.brand, n: f.n, kind: f.kind, name: f.brand + (f.n > 1 ? ' ' + f.n : ''), fills: 0, measured: 0, list: [], last: f.at, ids: [] });
             const s = by.get(key);
             s.fills++; s.ids.push(f.id);
+            if (f.pos && !s.pos) s.pos = f.pos;              // (the newest fill's place)
             if (f.state === 'done') { s.measured++; s.list.push(f); }
         });
         const tm = timing(this.fills, pulls || []);
@@ -187,6 +219,7 @@ class StationLog {
             } else { s.e = null; s.err = null; }
             const ds = s.ids.map((id) => tm.get(id)).filter(Boolean);
             s.timing = ds.length ? { d: r1(mean(ds.map((x) => x.d))), pulls: ds.reduce((p, x) => p + x.pulls, 0), knock: r1(mean(ds.map((x) => x.knock))) } : null;
+            s.m = here && s.pos ? Math.round(distance(here, s.pos)) : null;
             delete s.list; delete s.ids;
             return s;
         }).sort((p, q) => q.fills - p.fills || q.last - p.last);
@@ -215,4 +248,4 @@ function timing(fills, pulls) {
     return out;
 }
 
-module.exports = { StationLog, solve, timing, BRANDS, KINDS, MIN_ADD, DRIVE_MS, SETTLE_MS, SETTLE_E, LEVEL_ERR, READ_ERR, TIMING_E };
+module.exports = { StationLog, solve, timing, BRANDS, KINDS, NEAR_M, MIN_ADD, DRIVE_MS, SETTLE_MS, SETTLE_E, LEVEL_ERR, READ_ERR, TIMING_E };

@@ -43,6 +43,7 @@ const W = 1600, H = 520;
 const TABS = ['Ethanol', 'Fill-up', 'History', 'Source', 'Find', 'Pulls', 'Stations'];
 const PG_E = 0, PG_FILL = 1, PG_HIST = 2, PG_SRC = 3, PG_FIND = 4, PG_PULL = 5, PG_ST = 6;
 const ST = require('./stations');
+const { Position } = require('./position');
 const PG = require('./pullguard');
 const parkedWatch = require('./kit/parked').watch;
 const HOUR = 3600 * 1000, DAY = 24 * HOUR;
@@ -127,7 +128,16 @@ mgu.run({
         const history = new History(path.join(ctx.dataDir, 'ethanol-history.json'), { log }).load();
         // Station Truth (stations.js): every fill-up the tank learner sees, measured once the new fuel reaches the sensor
         const stations = new ST.StationLog(path.join(ctx.dataDir, 'stations.json'), { log }).load();
-        const learner = new TankLearner(path.join(ctx.dataDir, 'tank.json'), { log, onFill: (f) => { if (!demo()) { stations.fill(f); redraw(); } } }).load();
+        // the car's GPS fix (the navigation's positioning service, read only): the station of a fill-up is the place
+        const position = new Position();
+        let gpsLogged = false;
+        const gps = (field) => (v) => { if (position.feed(field, v) && !gpsLogged) { gpsLogged = true; log.info('GPS: fix received (' + field + ')'); } };
+        ctx.signals.watch('de.bmw.infotainment.navigation.positioning.Positioning', 'Main_Instance', {
+            currentLocation: gps('currentLocation'), rawPositionData: gps('rawPositionData'),
+        }, log, { pollMs: 5000 }).then((r) => log.info('GPS ' + (r.error ? 'not available: ' + r.error : 'subscribed')));
+        const learner = new TankLearner(path.join(ctx.dataDir, 'tank.json'), {
+            log, onFill: (f) => { if (!demo()) { stations.fill(Object.assign({}, f, { pos: position.fix(10 * 60000) })); redraw(); } },
+        }).load();
 
         /* ---------- demo: no diagnostic link (the emulator), or asked for ---------- */
         const t0 = Date.now();
@@ -612,11 +622,12 @@ mgu.run({
             if (demoLog) return demoLog;
             const mem = { readFileSync: () => { throw new Error('none'); }, writeFileSync: () => {} };
             const s = new ST.StationLog(null, { fs: mem }), D = 24 * 3600000, now = Date.now(), M = 60000;
+            const PLACES = { Shell: { lat: 48.1371, lon: 11.5754 }, Costco: { lat: 48.1702, lon: 11.6189 }, 'Circle K': { lat: 48.1188, lon: 11.5402 } };
             const mk = (ago, from, to, b, a, brand, n, kind) => {
                 const at = now - ago;
                 s.reading(b, at - 30 * M);
-                const f = s.fill({ at, from, to });
-                s.set(f.id, { brand, n, kind });
+                const f = s.fill({ at, from, to, pos: PLACES[brand] });
+                if (!f.auto || f.kind !== kind) s.set(f.id, { brand, n, kind });     // (a known place picks itself)
                 s.drive(ST.DRIVE_MS);
                 [5, 6, 7].forEach((m, i) => s.reading(a + (i === 1 ? 0.4 : 0), at + m * M));
             };
@@ -629,7 +640,7 @@ mgu.run({
             mk(5 * 3600000, 22, 58, 45, 56.8, 'Circle K', 1, 'e85');
             const pulls = [];
             s.fills.forEach((f, i) => { for (let k = 0; k < 3; k++) pulls.push({ at: f.at + (k + 1) * 3600000, e: f.after ? f.after.e : 50, ign: 11 - (f.brand === 'Circle K' ? 1.6 : 0) + k * 0.1, peaks: { knock: f.brand === 'Circle K' ? 2.2 : 0.4 } }); });
-            demoLog = { log: s, pulls, pending: s.fills[0] };
+            demoLog = { log: s, pulls, pending: s.fills[0], here: { lat: 48.1190, lon: 11.5405 } };
             return demoLog;
         }
         const STATE = {
@@ -649,6 +660,8 @@ mgu.run({
                 const set = (o) => () => { if (!isDemo) stations.set(f.id, o); return render(); };
                 cv.text(at(f.at) + '   ' + vol(f.from) + ' to ' + vol(f.to) + ' ' + u.name + '  (+' + vol(f.to - f.from) + ' ' + u.name + ')', 48, G.TOP + 76, 22, t.text, { font: 'bold', literal: true });
                 cv.text(f.before ? 'Before: E' + Math.round(f.before.e) + ' (' + at(f.before.at) + ')' : 'No E% reading from before this fill-up', 48, G.TOP + 108, 19, f.before ? t.dim : t.warn, { literal: true });
+                cv.text(f.auto ? 'GPS: a station you used before, picked by itself' : f.pos ? 'GPS: a new place, pick the brand once' : 'No GPS fix at this fill-up: pick the station',
+                    400, G.TOP + 108, 19, f.auto ? t.ok || t.text : t.dim, { literal: true });
                 // the station: brand and number, and what went in
                 const bi = Math.max(0, ST.BRANDS.indexOf(f.brand || ''));
                 cv.text('STATION', 48, G.TOP + 160, 16, t.dim, { font: 'bold', spacing: 1.5 });
@@ -678,14 +691,16 @@ mgu.run({
             }
             // every station
             const Q = G.panel(cv, t, 784, G.TOP, 792, bottom - G.TOP - 8, 'Your stations');
-            const list = log_.stations(isDemo ? D.pulls : guard.history);
+            const here = isDemo ? D.here : position.fix(60000);
+            const list = log_.stations(isDemo ? D.pulls : guard.history, here);
             if (!list.length) { cv.text('The stations you pick after fill-ups show here, with what they really sell.', 808, G.TOP + 90, 20, t.dim); return; }
             ['STATION', 'REALLY', 'FILLS', 'TIMING'].forEach((h, i) => cv.text(h, [808, 1060, 1230, 1330][i], G.TOP + 76, 15, t.dim, { font: 'bold', spacing: 1.5 }));
             const rows = Math.max(1, Math.floor((Q.y + Q.h - G.TOP - 110) / 62));
             list.slice(0, rows).forEach((s, i) => {
                 const y = G.TOP + 118 + i * 62;
                 cv.text(s.name, 808, y, 24, t.text, { font: 'bold', literal: true });
-                cv.text(s.kind === 'e85' ? 'E85' : s.kind === 'pump' ? pumpName() : 'both', 808, y + 26, 17, t.dim, { literal: true });
+                const away = isNum(s.m) ? (s.m <= ST.NEAR_M ? '  ·  here' : s.m < 1000 ? '  ·  ' + s.m + ' m' : '  ·  ' + (s.m / 1000).toFixed(s.m < 10000 ? 1 : 0) + ' km') : '';
+                cv.text((s.kind === 'e85' ? 'E85' : s.kind === 'pump' ? pumpName() : 'both') + away, 808, y + 26, 17, isNum(s.m) && s.m <= ST.NEAR_M ? t.accent : t.dim, { literal: true });
                 cv.text(isNum(s.e) ? 'E' + Math.round(s.e) : '--', 1060, y, 28, isNum(s.e) && s.kind === 'e85' && s.e < 70 ? t.warn : t.text, { font: 'bold' });
                 if (isNum(s.e)) cv.text('±' + Math.max(1, Math.round(s.err)) + (s.measured > 1 ? '  (E' + Math.round(s.lo) + '-' + Math.round(s.hi) + ')' : ''), 1060, y + 26, 16, t.dim, { literal: true });
                 cv.text(s.measured + ' / ' + s.fills, 1230, y, 22, t.text);

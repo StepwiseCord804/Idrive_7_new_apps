@@ -2,7 +2,7 @@
   "id": "swc_flex",
   "title": "Flex Fuel",
   "description": "The ethanol content of your fuel (E%) live from the engine unit (MHD, bootmod3 or any flex fuel kit that feeds the DME), how much E85 and pump fuel to fill for a target blend (litres or gallons), and its history. Read only",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "vendor": "custom",
   "license": "MIT",
   "loggingId": "OAN2",
@@ -14,6 +14,12 @@
       "_instances": "SystemFunctionsInternalTasuInst1",
       "_methods": ["sendTasuRequest"],
       "_broadcasts": ["sendTasuResponse"]
+    },
+    "de.bmw.infotainment.navigation.positioning.Positioning": {
+      "_optional": "Station Truth's station by itself (where the car stood at a fill-up)",
+      "_instances": "Main_Instance",
+      "currentLocation": "rs",
+      "rawPositionData": "rs"
     },
     "de.bmw.powertrain.AcceleratorPedal": {
       "_optional": "Pull Guard's start and end of a pull (the pedal)",

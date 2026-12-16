@@ -643,6 +643,55 @@ test('stations: timing per station from Pull Guard\'s pulls on its fuel, against
     near(PG.loadIgnition([{ rpm: 3000, ign1: 10, ign2: 10, ign3: 12, ign4: 12, ign5: 11, ign6: 11 }, { rpm: 4000, ign1: 12, ign2: 12, ign3: 12, ign4: 12, ign5: 12, ign6: 12 }, { rpm: 1500, ign1: 0 }]), 11.5, 0.001);
 });
 
+const POS = require(path.join(APP, 'position'));
+
+test('position: the fix in any of the nestings, no fix / invalid / 0,0 dropped, raw fix when the map-matched one is stale', () => {
+    eq(POS.decode({ latitude: 48.1371, longitude: 11.5754, heading: 370, coordinatesValid: true }).heading, 10);
+    const nested = POS.decode({ value: { guidableLocation: { geoLocation: { baseLocation: { latitude: 52.52, longitude: 13.405 } } }, coordinatesValid: 1 } });
+    eq([nested.lat, nested.lon], [52.52, 13.405]);
+    eq(POS.decode({ latitude: 48.1, longitude: 11.5, coordinatesValid: false }), null, 'invalid');
+    eq(POS.decode({ fixType: 'NO_FIX', position: { latitude: 48.1, longitude: 11.5 } }), null, 'no fix');
+    eq(POS.decode({ latitude: 0, longitude: 0 }), null, '0,0');
+    eq(POS.decode(null), null);
+    const scaled = POS.decode({ latitude: 481371000, longitude: 115754000 });
+    near(scaled.lat, 48.1371, 1e-6); near(scaled.lon, 11.5754, 1e-6);
+    near(POS.distance({ lat: 48.1371, lon: 11.5754 }, { lat: 48.1380, lon: 11.5754 }), 100, 1, '0.0009 deg of latitude');
+    let t = 1000;
+    const p = new POS.Position({ now: () => t });
+    p.feed('currentLocation', { latitude: 48.1, longitude: 11.5 });
+    t += 1000; p.feed('rawPositionData', { fixType: 3, position: { wgs84Coordinate3D: { latitude: 48.2, longitude: 11.6 } } });
+    eq(p.fix().from, 'currentLocation', 'map-matched while fresh');
+    t += 5000; p.feed('rawPositionData', { fixType: 3, position: { latitude: 48.3, longitude: 11.7 } });
+    eq([p.fix().from, p.fix().lat], ['rawPositionData', 48.3], 'raw once the other is stale');
+    t += 20 * 60000; eq(p.fix(), null, 'too old');
+});
+
+test('stations: with GPS, a fill-up at a known place picks its station by itself; a new place of a known brand gets the next number', () => {
+    let t = 1e12;
+    const s = new ST.StationLog('/x', { fs: memFs(), now: () => t });
+    const A = { lat: 48.1371, lon: 11.5754 }, A2 = { lat: 48.1375, lon: 11.5757 }, B = { lat: 48.1702, lon: 11.6189 };
+    s.reading(20, t - 1000);
+    const f1 = s.fill({ at: t, from: 15, to: 55, pos: A });
+    eq(f1.auto, false, 'first time: picked by hand');
+    s.set(f1.id, { brand: 'Circle K', kind: 'e85' });
+    eq(f1.n, 1);
+    t += 86400e3; s.reading(40, t - 1000);
+    const f2 = s.fill({ at: t, from: 18, to: 56, pos: A2 });   // ~45 m away: the same station
+    eq([f2.auto, f2.brand, f2.n, f2.kind], [true, 'Circle K', 1, 'e85']);
+    t += 86400e3; s.reading(40, t - 1000);
+    const f3 = s.fill({ at: t, from: 18, to: 56, pos: B });    // another place
+    eq(f3.auto, false);
+    s.set(f3.id, { brand: 'Circle K' });
+    eq(f3.n, 2, 'another Circle K');
+    t += 86400e3; s.reading(40, t - 1000);
+    const f4 = s.fill({ at: t, from: 18, to: 56 });            // no fix: the last pick offered
+    eq([f4.auto, f4.brand, f4.n], [false, 'Circle K', 2]);
+    const list = s.stations([], A);
+    const ck1 = list.find((x) => x.n === 1), ck2 = list.find((x) => x.n === 2);
+    ok(ck1.m < 60 && ck2.m > 3000, ck1.m + ' / ' + ck2.m);
+    eq([ck1.name, ck2.name], ['Circle K', 'Circle K 2']);
+});
+
 test('tank: a fill-up seen is handed on with the levels before and after it', () => {
     let seen = null, t = 0;
     const l = new TankLearner('/t', { fs: memFs(), now: () => t, onFill: (f) => { seen = f; } });
