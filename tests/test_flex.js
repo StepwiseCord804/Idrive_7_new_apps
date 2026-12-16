@@ -475,6 +475,92 @@ test('tank: forget() learns again; nonsense levels ignored', () => {
     eq(small.size(), null, 'a 12 l tank isn\'t believed');
 });
 
+
+/* ---------- Pull Guard (pullguard.js) ---------- */
+const PG = require(path.join(APP, 'pullguard'));
+/** a reply to 22 <dids> from values { name: value } (the engine unit's own scalings); names not given go unanswered */
+function pgReply(dids, vals) {
+    const out = [0x62];
+    dids.forEach((did) => {
+        const d = PG.DIDS[did];
+        if (!(d.n in vals)) return;
+        let raw = Math.round((vals[d.n] - (d.o || 0)) / d.k);
+        const two = d.t === 'u16' || d.t === 's16';
+        if (raw < 0) raw += two ? 65536 : 256;
+        out.push(did >> 8, did & 0xFF);
+        if (two) out.push((raw >> 8) & 0xFF, raw & 0xFF); else out.push(raw & 0xFF);
+    });
+    return out.length > 1 ? out : [0x7F, 0x22, 0x31];
+}
+/** a clean pull's readings at an rpm, with any of them changed */
+function pgClean(rpm, over) {
+    return Object.assign({ boost: 2400, boostT: 2400, lam: 0.82, lamT: 0.82, rail: 30, railT: 30, knock: 0, pedalD: 100,
+        ign1: 12, ign2: 12, ign3: 12, ign4: 12, ign5: 12, ign6: 12, knockFlag: 0, lp: 550, iat: 35, cat: 40, amb: 1013 }, typeof over === 'function' ? over(rpm) : over || {});
+}
+/** frames as the guard keeps them: every value at each rpm from 2000 to 6500 */
+function pgFrames(over) {
+    const fs_ = [];
+    for (let rpm = 2000; rpm <= 6500; rpm += 250) fs_.push(Object.assign({ t: rpm, rpm }, PG.decode(pgReply(Object.keys(PG.DIDS).map(Number), pgClean(rpm, over)))));
+    return fs_;
+}
+test('pull guard: decode: each identifier\'s scaling, signed ones, an unanswered one absent, FFFF no value', () => {
+    const v = PG.decode(pgReply([0x4205, 0x554C, 0x4A4D, 0x580F, 0x5889], { boost: 2500, knock: -1.5, ign4: -3.2, iat: 41.25, lam: 0.85 }));
+    near(v.boost, 2500, 0.05); near(v.knock, -1.5, 1e-9); near(v.ign4, -3.2, 1e-9); near(v.iat, 41.25, 1e-9); near(v.lam, 0.85, 0.0002);
+    eq(PG.decode([0x62, 0x58, 0xEF, 0xFF, 0xFF, 0x58, 0x37, 0x00, 0x10]), { railT: 0.008 }, 'FFFF: no value; the next one still read');
+    eq(PG.decode([0x7F, 0x22, 0x31]), {});
+    eq(PG.GROUP_A.length <= 8 && PG.GROUP_B.length <= 8 && PG.GROUP_C.length <= 8, true, 'each request within the link\'s 8 identifiers');
+});
+test('pull guard: a clean pull is OK; each check finds its fault, worst first', () => {
+    eq(PG.evaluate(pgFrames()).level, 'ok');
+    const v = (over) => PG.evaluate(pgFrames(over));
+    eq(v({ knock: 4 }).level, 'watch'); ok(/knock retard 4\.1°/.test(v({ knock: 4 }).reasons[0].text), 'in the unit\'s 0.375° steps');
+    eq(v({ knock: 7 }).level, 'stop');
+    const c = v({ ign4: 8.8 });
+    eq(c.level, 'watch'); ok(/cylinder 4 pulled 3\.2°/.test(c.reasons[0].text), c.reasons[0].text);
+    eq(v({ ign2: 6 }).level, 'stop', 'a cylinder 6° behind');
+    eq(v({ lam: 0.87 }).level, 'watch'); eq(v({ lam: 0.90 }).level, 'stop');
+    const r = v({ rail: 25.5 });
+    eq(r.level, 'watch'); ok(/rail pressure 15 % under/.test(r.reasons[0].text), r.reasons[0].text);
+    eq(v({ rail: 22 }).level, 'stop');
+    // the in-tank pump giving up as the revs climb
+    eq(v((rpm) => ({ lp: rpm > 4500 ? 270 : 550 })).level, 'stop');
+    eq(v({ boost: 2600 }).level, 'watch', 'overboost 200 hPa');
+    eq(v({ boost: 2700 }).level, 'stop', 'overboost 300 hPa');
+    eq(v({ boost: 2200 }).level, 'ok', 'under target: not a safety matter');
+    eq(v({ iat: 64 }).level, 'watch');
+    const both = v({ iat: 64, rail: 22 });
+    eq(both.reasons.map((x) => x.level), ['stop', 'watch'], 'worst first');
+    // below 2500 rpm the spool-up doesn't count
+    eq(v((rpm) => (rpm < 2500 ? { knock: 7, lam: 0.95 } : {})).level, 'ok');
+    eq(PG.evaluate(pgFrames().slice(0, 2)).level, 'unknown', 'too few readings');
+});
+test('pull guard: the pedal floored above 2000 rpm reads the engine unit in turns; let go: the verdict, kept with E%', async () => {
+    let t = 0, rpm = 3000;
+    const asked = [], f = memFs();
+    const read = (dids) => { asked.push(dids); return new Promise((res) => setImmediate(() => res(pgReply(dids, pgClean(rpm, { rail: 24 }))))); };
+    const g = new PG.PullGuard({ read, now: () => t, file: '/pulls.json', fs: f });
+    g.e = { value: 31.4, source: 'RAM' };
+    g.signal({ pedal: 100, rpm: 1500 });
+    eq(g.active, false, 'under 2000 rpm: no pull');
+    g.signal({ pedal: 100, rpm: 3000 });
+    eq(g.active, true);
+    for (let k = 0; k < 40; k++) { t += 60; rpm += 75; g.signal({ rpm }); await new Promise((res) => setImmediate(res)); await new Promise((res) => setImmediate(res)); }
+    g.signal({ pedal: 40 }); t += 350; g.signal({ pedal: 40 });
+    eq(g.active, false, 'let go: ended');
+    ok(asked[0] === PG.GROUP_A && asked[1] === PG.GROUP_B && asked.indexOf(PG.GROUP_C) === 7, 'A, B, A ... C every 4th round');
+    const p = g.last;
+    eq([p.level, p.e, p.eSource], ['stop', 31, 'RAM']);
+    ok(/rail pressure 20 % under/.test(p.reasons[0].text), p.reasons[0].text);
+    ok(p.n >= 20 && p.rpm1 > 5500 && p.trace.length && p.trace.length <= 60, p.n + ' readings, to ' + p.rpm1);
+    // kept: read again by a new guard
+    const g2 = new PG.PullGuard({ read, now: () => t, file: '/pulls.json', fs: f });
+    eq(g2.history.length, 1); eq(g2.last.level, 'stop');
+    // a short stab (under 1.5 s) isn't a pull
+    g2.signal({ pedal: 100, rpm: 3000 }); t += 600; g2.signal({ pedal: 10 }); t += 400; g2.signal({ pedal: 10 });
+    await new Promise((res) => setTimeout(res, 20));
+    eq(g2.history.length, 1, 'a short one not kept');
+});
+
 (async () => {
     for (const [name, fn] of tests) {
         try { await fn(); console.log('ok   ' + name); } catch (e) { failures++; console.log('FAIL ' + name + '\n     ' + (e && e.message || e)); }

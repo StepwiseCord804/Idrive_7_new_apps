@@ -21,7 +21,7 @@ The app kit in `kit/` and the install scripts in `deploy/` are copied from
 *Flex Fuel in the live emulator, on sample data.*
 
 Shows your fuel's ethanol content (E%) as the engine unit (DME) reports it, for cars with a flex fuel
-kit that feeds the DME: **MHD**, **bootmod3** or any other. Four pages:
+kit that feeds the DME: **MHD**, **bootmod3** or any other. Its pages:
 
 - **Ethanol:** E% big, on a 0-100 bar (E10, E30, E50, E85 marked), against your target, the fuel in
   the tank and the last 24 hours.
@@ -46,6 +46,37 @@ kit that feeds the DME: **MHD**, **bootmod3** or any other. Four pages:
 - **History:** E% over the last 1 to 365 days (setting), lowest and highest.
 - **Source:** what the DME answered to each way of asking, with the raw bytes, and whether the DME
   lists PID 52 as supported (OBD `01 40`): that shows whether your tune switched the value on.
+- **Pulls (Pull Guard):** a verdict after every full-throttle pull, **OK**, **WATCH** or **STOP**, with the
+  reasons, tagged with the E% of the fuel in the tank. See below.
+
+**Pull Guard.** With the Flex Fuel screen open, a pull starts when the pedal goes past 95 % above 2000 rpm
+(the car's own pedal and engine speed broadcasts; nothing is asked for that) and ends when the pedal stays
+under 80 % for 0.3 s. During the pull the app reads the DME over the same read-only link, in turn, as fast
+as it answers: boost and its target, lambda and its target, rail pressure and its target, knock retard, the
+ignition angle of each cylinder, low pressure fuel, intake and charge air temperature. Pulls shorter than
+1.5 s are dropped; only readings above 2500 rpm count. A single bad reading doesn't trip a check: each one
+uses the 2nd or 3rd worst value.
+
+| Check | WATCH from | STOP from |
+|---|---|---|
+| knock retard | 3° | 6° |
+| one cylinder's timing below the others' median | 2.5° | 4.5° |
+| lambda above (leaner than) its target | 0.04 | 0.07 |
+| rail pressure under its target | 10 % | 20 % |
+| low pressure fuel drop from the pull's start | 30 % | 45 % |
+| boost over its target | 150 hPa | 250 hPa |
+| intake air | 60 °C | 70 °C |
+
+The page shows the last verdict big. The boost and lambda charts against target, and the earlier pulls,
+show only when the car stands (the verdict alone while driving). The last 50 pulls are kept on the head
+unit. Nothing is read while the screen is hidden, in Stop all or in the demo; setting *Pull Guard* turns
+it off. The identifiers and scalings are the DME8FF ones Live Data uses (`4205`, `4AB0`, `5889`, `5816`,
+`58EF`, `5837`, `554C`, `4A49`-`4A4F`, `58F3`, `580F`, `59D4`); they and the limits are **not checked on
+a car yet**, and a tune can change what's normal. This is a warning light, not a datalog.
+
+![The Pulls page on sample data: a WATCH for rail pressure at E38](docs/swc_flex-pulls.png)
+
+*The Pulls page on sample data (the demo's pull at E38, rail pressure falling short at the top).*
 
 **Where E% comes from.** The kit's sensor feeds the DME, and the app asks the DME (address 0x12) in two
 standard ways. They are the same for every tune: neither MHD nor bootmod3 documents a way of its own
@@ -568,7 +599,7 @@ kit files it uses shows up as an update. Also install `idrive7-renderd`
 
 ```sh
 node tests/test_apps.js               # every app in apps/ (or name one: node tests/test_apps.js swc_flex)
-node tests/test_flex.js               # Flex Fuel's logic against a fake DME, the fill-up maths, the history
+node tests/test_flex.js               # Flex Fuel's logic against a fake DME, the fill-up maths, the history, Pull Guard
 node tests/test_cluster.js            # Cluster: predictor, needles, when it shows, artwork (drawing, ETC2, cache), the client against a fake cluster-render
 node tests/test_tasks.js              # Task Manager: reading /proc, CPU now / average / peak per process and service, against a made-up /proc
 node tests/test_karaoke.js            # Karaoke: LRC, the song's clock, the media state's picks, LRCLIB (a stand-in) and the cache

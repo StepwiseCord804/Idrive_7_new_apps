@@ -40,8 +40,10 @@ const { History } = require('./history');
 const { TankLearner } = require('./tank');
 
 const W = 1600, H = 520;
-const TABS = ['Ethanol', 'Fill-up', 'History', 'Source', 'Find'];
-const PG_E = 0, PG_FILL = 1, PG_HIST = 2, PG_SRC = 3, PG_FIND = 4;
+const TABS = ['Ethanol', 'Fill-up', 'History', 'Source', 'Find', 'Pulls'];
+const PG_E = 0, PG_FILL = 1, PG_HIST = 2, PG_SRC = 3, PG_FIND = 4, PG_PULL = 5;
+const PG = require('./pullguard');
+const parkedWatch = require('./kit/parked').watch;
 const HOUR = 3600 * 1000, DAY = 24 * HOUR;
 const MARKS = [10, 30, 50, 85];
 const NRC = { 0x11: 'service not supported', 0x12: 'not supported', 0x13: 'wrong length', 0x22: 'conditions not correct',
@@ -163,15 +165,41 @@ mgu.run({
             return { l: handL !== null ? handL : Math.round(tank / 4), live: false };
         };
 
+        /* ---------- Pull Guard: the engine unit read through every full-throttle pull, then a verdict (pullguard.js) ---------- */
+        const parked = parkedWatch(ctx, log);
+        const guard = new PG.PullGuard({
+            // (one request at a time on the link, as every read; never longer than 1.2 s)
+            read: (dids) => Promise.race([link.readMany(DME, dids, 600), new Promise((res) => setTimeout(() => res(null), 1200))]),
+            file: path.join(ctx.dataDir, 'pulls.json'), log,
+        });
+        // the car's own broadcasts start and end a pull (nothing asked); the engine unit is read only while this screen
+        // shows, not in Stop all, not in the demo, and with the setting on
+        const guardOn = () => settings.get('pullGuard') !== false && shown && !panic && !demo() && link.available;
+        const feedGuard = (x) => {
+            guard.enabled = guardOn();
+            if (!guard.active) { const r = reading(); guard.e = r ? { value: r.value, source: r.source } : null; }
+            const was = guard.active;
+            guard.signal(x);
+            if (was !== guard.active) redraw();
+        };
+        ctx.signals.watch('de.bmw.powertrain.AcceleratorPedal', '1', {
+            // 0.025 % a bit (Live Data's scaling); outside -2..102 % is no value
+            AngleAcceleratorPedal: (v) => { const x = v && Number(v.actualValueAngleAcceleratorPedal) * 0.025; if (isNum(x) && x >= -2 && x <= 102) feedGuard({ pedal: x }); },
+        }, log).then((s) => log.info('pull guard: pedal ' + (s.error ? 'not available: ' + s.error : 'subscribed')));
+        ctx.signals.watch('de.bmw.infotainment.vehicle.CDS', '1', {
+            statusEngineSpeed2: (v) => { const r = v && Number(v.actualValueRPMEngineCrankshaft); if (isNum(r) && r !== 65535) feedGuard({ rpm: r * 0.25 }); },
+        }, log).then((s) => log.info('pull guard: engine speed ' + (s.error ? 'not available: ' + s.error : 'subscribed')));
+
         /* ---------- reading: only while the screen shows, and never during Stop all ---------- */
         let shown = false, timer = null, panic = false, busy = false;
-        if (ctx.onPanic) ctx.onPanic((on) => { panic = !!on; if (panic) { link.cancel(); log.info('Stop all: not reading'); } });
+        if (ctx.onPanic) ctx.onPanic((on) => { panic = !!on; if (panic) { if (guard.active) guard.end(Date.now()); link.cancel(); log.info('Stop all: not reading'); } });
         async function tick() {
             timer = null;
             if (!shown || panic || busy) return;
             busy = true;
             try {
-                if (!demo()) {
+                // (during a pull the link is Pull Guard's)
+                if (!demo() && !guard.active) {
                     await reader.poll();
                     // between looks: the finder's candidates read again (live ones show themselves)
                     // the Find page shows every candidate's value now, also once one is found
@@ -195,6 +223,7 @@ mgu.run({
         function show(on) {
             if (on === shown) return;
             shown = on;
+            if (!on && guard.active) guard.end(Date.now());     // (the screen went: the pull's reading stops, what it has counts)
             if (on) { if (!timer) timer = setTimeout(tick, 0); } else {
                 if (timer) { clearTimeout(timer); timer = null; }
                 link.cancel();
@@ -501,6 +530,73 @@ mgu.run({
             }
         }
 
+
+        /* ---------- Pulls (Pull Guard) ---------- */
+        // the demo's pulls: made-up readings through the same verdict (one clean, one with the rail pressure falling short)
+        function demoPulls() {
+            const now = Date.now(), mk = (ago, e, rail) => {
+                const frames = [];
+                for (let rpm = 2200; rpm <= 6600; rpm += 200) {
+                    frames.push({ t: rpm, rpm, boost: 2350 + rpm / 40, boostT: 2400 + rpm / 40, lam: 0.86 - rpm / 100000 + (rpm > 4000 ? 0.01 : 0), lamT: 0.86 - rpm / 100000, rail: 30 * rail(rpm), railT: 30,
+                        knock: rpm > 5000 ? 0.75 : 0, ign1: 11, ign2: 11, ign3: 11.4, ign4: 10.6, ign5: 11, ign6: 11, lp: 560 - rpm / 50, iat: 38 + rpm / 400 });
+                }
+                const v = PG.evaluate(frames);
+                return { at: now - ago, ms: 4800, n: frames.length, rpm0: 2200, rpm1: 6600, e, eSource: 'DEMO', level: v.level, reasons: v.reasons, peaks: v.peaks, trace: PG.trace(frames) };
+            };
+            return [mk(4 * 60000, 38, (r) => (r > 5200 ? 0.86 : 1)), mk(3 * 3600000, 12, () => 1)];
+        }
+        const LEVEL = { ok: 'OK', watch: 'WATCH', stop: 'STOP', unknown: 'NO VERDICT' };
+        function drawPulls(cv, t) {
+            const bottom = G.pageBottom(cv), pulls = demo() ? demoPulls() : guard.history, last = pulls[0];
+            const col = (lv) => (lv === 'stop' ? t.crit : lv === 'watch' ? t.warn : lv === 'ok' ? '#2fd27a' : t.dim);
+            G.panel(cv, t, 24, G.TOP, 740, bottom - G.TOP - 8, guard.active ? 'Reading the pull' : 'Last pull');
+            if (guard.active) {
+                cv.text('READING', 48, G.TOP + 170, 96, t.accent, { font: 'bold' });
+                cv.text('keep it pinned · ' + (guard.pull ? guard.pull.frames.length : 0) + ' readings so far', 48, G.TOP + 220, 24, t.dim);
+            } else if (!last) {
+                cv.text('No pull yet', 48, G.TOP + 130, 40, t.text, { font: 'bold' });
+                ['With this screen open, floor it (pedal over 95 %) above 2000 rpm,', 'in 3rd or 4th on a clear road, then lift: the engine unit is read', 'through the pull and the verdict shows here: knock, a cylinder',
+                    'pulling timing, lean, rail and low pressure fuel, overboost, heat.',
+                    settings.get('pullGuard') === false ? 'Pull Guard is off (Settings).' : link.available ? '' : 'Waiting for the diagnostic link.']
+                    .forEach((l, i) => cv.text(l, 48, G.TOP + 180 + i * 32, 21, i === 4 ? t.warn : t.dim, { literal: true }));
+            } else {
+                cv.text(LEVEL[last.level] || last.level, 48, G.TOP + 168, 104, col(last.level), { font: 'bold' });
+                const d = new Date(last.at), p2 = (n) => String(n).padStart(2, '0');
+                cv.text(last.rpm0 + '-' + last.rpm1 + ' rpm  ·  ' + (isNum(last.e) ? 'E' + last.e : 'E?') + '  ·  ' + (last.ms / 1000).toFixed(1) + ' s  ·  '
+                    + p2(d.getHours()) + ':' + p2(d.getMinutes()) + '  ·  ' + last.n + ' readings', 48, G.TOP + 210, 22, t.dim, { literal: true });
+                const rs = last.reasons.length ? last.reasons : [{ level: 'ok', text: 'nothing past its limit' }];
+                rs.slice(0, 5).forEach((r, i) => {
+                    const y = G.TOP + 262 + i * 40;
+                    cv.roundRect(48, y - 18, 10, 10, 5, col(r.level));
+                    cv.text(r.text, 72, y - 6, 24, i === 0 && r.level !== 'ok' ? t.text : t.dim, { literal: true });
+                });
+            }
+            // the charts and the history: only when stopped (reading while driving: the verdict alone)
+            const P = G.panel(cv, t, 788, G.TOP, 788, bottom - G.TOP - 8, 'Boost and lambda against target');
+            if (parked.moving()) { cv.text('The charts and earlier pulls show when the car stops', 812, G.TOP + 120, 22, t.dim); return; }
+            const tr = last ? last.trace : [];
+            const xMin = tr.length ? Math.floor(Math.min.apply(null, tr.map((x) => x.rpm)) / 1000) * 1000 : 2000;
+            const xMax = tr.length ? Math.ceil(Math.max.apply(null, tr.map((x) => x.rpm)) / 1000) * 1000 : 7000;
+            const ser = (k, f) => tr.filter((x) => isNum(x[k])).map((x) => [x.rpm, f(x[k])]);
+            const hpaBar = (v) => (v - 1013) / 1000;
+            const cH = 140;
+            cv.text('measured', 1400, P.y + 30, 18, t.accent, { literal: true });
+            cv.text('target', 1500, P.y + 30, 18, t.dim, { literal: true });
+            cv.text('boost', 812, G.TOP + 62, 17, t.dim);
+            cv.text('lambda', 812, G.TOP + 62 + cH + 26, 17, t.dim);
+            G.chart(cv, t, 800, G.TOP + 70, 760, cH, { xMin, xMax, yMin: 0, yMax: 2, xStep: 1000, yStep: 0.5, xFmt: (v) => v / 1000 + 'k', yFmt: (v) => v + ' bar',
+                series: [{ pts: ser('boostT', hpaBar), color: t.dim, width: 2 }, { pts: ser('boost', hpaBar), color: t.accent, width: 3 }], empty: 'No pull yet' });
+            G.chart(cv, t, 800, G.TOP + 70 + cH + 26, 760, cH, { xMin, xMax, yMin: 0.7, yMax: 1.1, xStep: 1000, yStep: 0.1, xFmt: (v) => v / 1000 + 'k', yFmt: (v) => v.toFixed(1),
+                series: [{ pts: ser('lamT', (v) => v), color: t.dim, width: 2 }, { pts: ser('lam', (v) => v), color: t.accent, width: 3 }], empty: '' });
+            // earlier pulls
+            const y0 = P.y + P.h - 24 - Math.min(3, Math.max(0, pulls.length - 1)) * 30;
+            pulls.slice(1, 4).forEach((q, i) => {
+                const d = new Date(q.at), p2 = (n) => String(n).padStart(2, '0');
+                cv.text(p2(d.getDate()) + '.' + p2(d.getMonth() + 1) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + '  ' + (LEVEL[q.level] || q.level) + '  '
+                    + (isNum(q.e) ? 'E' + q.e : '') + (q.reasons[0] ? '  ' + q.reasons[0].text : ''), 812, y0 + i * 30, 19, col(q.level), { literal: true });
+            });
+        }
+
         /* ---------- frame ---------- */
         let page = 0;
         // the Find page's list, when it holds more than fit (drawFind sets the box)
@@ -519,6 +615,7 @@ mgu.run({
             else if (page === PG_FILL) drawFill(cv, t);
             else if (page === PG_HIST) drawHistory(cv, t);
             else if (page === PG_FIND) drawFind(cv, t);
+            else if (page === PG_PULL) drawPulls(cv, t);
             else drawSource(cv, t);
             G.frame(cv, t, TABS, page, [demo() && { text: 'DEMO' }]);
             await ui.image('MAIN_GFX', cv);
