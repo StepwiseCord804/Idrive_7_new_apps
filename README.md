@@ -5,7 +5,7 @@ Apps for the BMW iDrive 7 head unit (MGU), meant to be installed through the
 
 | App | Id | Status |
 |---|---|---|
-| [Flex Fuel](#flex-fuel) | `swc_flex` | ethanol content (E%) from a flex fuel kit, fill-up planner, history. Runs in the emulator; **not run on a car yet** |
+| [Flex Fuel](#flex-fuel) | `swc_flex` | ethanol content (E%) from a flex fuel kit, fill-up planner, history; **Pull Guard** (a verdict after every full-throttle pull), **Station Truth** (what each station's E85 really had, recognised by GPS) and **Send Check** (READY or WAIT for a hard pull). Runs in the emulator; **not run on a car yet** |
 | [Cluster](#cluster) | `swc_cluster` | your own gauges on the instrument cluster, in designs you make with the [Cluster designer](#designs) (Circuit, Tri-dial, Sport 3D, Sport, Cockpit, Classic, Track built in; detailed artwork: SVG paths, gradients, text, your own pictures), with the phone's map from Maps on cluster in a map window; needles animated by the cluster and pointed ahead to keep up with the factory ones. Previewed on a computer; **not run on a car yet** |
 | [Karaoke](#karaoke) | `swc_karaoke` | the words of the song that plays, line by line in time with it (synced lyrics from LRCLIB), while the car is stopped. Previewed on a computer; **not run on a car yet**: the first run finds out whether the head unit gives the song's details. Lyrics need internet: your phone's, through the Store's Internet uplink |
 | [Task Manager](#task-manager) | `swc_tasks` | what uses the head unit's processor and memory, per process and per service or app: CPU now, on average, at its peak; a report to photograph as QR codes. Read only. Checked on a computer's `/proc`; **not run on a car yet** |
