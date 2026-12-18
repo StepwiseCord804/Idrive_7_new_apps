@@ -7,7 +7,7 @@ Apps for the BMW iDrive 7 head unit (MGU), meant to be installed through the
 |---|---|---|
 | [Flex Fuel](#flex-fuel) | `swc_flex` | ethanol content (E%) from a flex fuel kit, fill-up planner, history; **Pull Guard** (a verdict after every full-throttle pull), **Station Truth** (what each station's E85 really had, recognised by GPS) and **Send Check** (READY or WAIT for a hard pull). Runs in the emulator; **not run on a car yet** |
 | [Cluster](#cluster) | `swc_cluster` | your own gauges on the instrument cluster, in designs you make with the [Cluster designer](#designs) (Circuit, Tri-dial, Sport 3D, Sport, Cockpit, Classic, Track built in; detailed artwork: SVG paths, gradients, text, your own pictures), with the phone's map from Maps on cluster in a map window; needles animated by the cluster and pointed ahead to keep up with the factory ones. Previewed on a computer; **not run on a car yet** |
-| [Karaoke](#karaoke) | `swc_karaoke` | the words of the song that plays, line by line in time with it (synced lyrics), while the car is stopped. **No internet needed:** lyrics from a USB stick (.lrc files, or lyrics inside MP3 / FLAC files), made on a computer with LRCGET or `tools/karaoke_lyrics.js`; with the Store's Internet uplink, from LRCLIB too. Previewed on a computer; **not run on a car yet**: the first run finds out whether the head unit gives the song's details |
+| [Karaoke](#karaoke) | `swc_karaoke` | the words of the song that plays, line by line in time with it (synced lyrics from LRCLIB), while the car is stopped. Previewed on a computer; **not run on a car yet**: the first run finds out whether the head unit gives the song's details. Lyrics need internet: your phone's, through the Store's Internet uplink |
 | [Task Manager](#task-manager) | `swc_tasks` | what uses the head unit's processor and memory, per process and per service or app: CPU now, on average, at its peak; a report to photograph as QR codes. Read only. Checked on a computer's `/proc`; **not run on a car yet** |
 
 The app kit in `kit/` and the install scripts in `deploy/` are copied from
@@ -517,18 +517,12 @@ On the car, check that other processes are visible, and that apps are named (els
 
 *The Lyrics page, previewed on a computer with the app's own made-up demo song.*
 
-![Karaoke's Offline page: a USB stick read, and the songs still without lyrics as a QR code](docs/karaoke-offline.png)
-
-*The Offline page on sample data: a stick read, and the songs still without lyrics as a QR code.*
-
-The words of the song that plays, line by line, in time with it. Four pages:
+The words of the song that plays, line by line, in time with it. Three pages:
 
 - **Lyrics:** the line being sung, big (a long one on two lines), with a bar for how far into it the song is;
   the line before, dimmed, and the next two. Before the first line, a countdown.
 - **Song:** what the car says is playing (title, artist, album, length, position, playing or paused), every
   value it sent as it sent it, where the lyrics came from, and whether the head unit reached the internet.
-- **Offline:** lyrics without internet: what the USB stick in the car gave, and the songs played without lyrics
-  yet as QR codes (for `tools/karaoke_lyrics.js` on a computer). See *Lyrics without internet* below.
 - **Services:** the head unit's media services from its interface catalog, with their fields. This is for
   finding the song's details if the first guess doesn't answer. Scroll it with a finger or the controller.
 
@@ -550,35 +544,7 @@ starts the count again.
 **Parked only** (setting, on by default): while the car moves, only the song's title shows, not the lyrics.
 Speed comes from `Vehicle2.statusCarSpeed2`, as in the kit's games.
 
-**Lyrics without internet: a USB stick.** The head unit has no internet of its own for apps (the car's SIM serves
-only BMW's services, and the unit's firewall drops other apps' traffic), so without the uplink the lyrics come on a
-USB stick:
-
-1. **On a computer, make .lrc files** (synced lyrics, one file a song):
-   - [LRCGET](https://github.com/tranxuanthang/lrcget), LRCLIB's own app for Windows, macOS and Linux: point it at
-     your music folder and it writes an .lrc beside each song; or
-   - `node tools/karaoke_lyrics.js --out <folder> ...` for any list of songs, also ones you only stream: the
-     songs Karaoke played without lyrics (its **Offline** page shows them as QR codes: photograph them and put
-     what the phone reads in a text file, `--qr <file>`), a playlist exported as CSV (Exportify's, for Spotify:
-     `--list <file>`), or `"Artist - Title"` on the command line. It asks LRCLIB one song at a time, 400 ms apart,
-     and writes `Artist - Title.lrc` with the song's tags. It refuses a folder inside a git repository.
-2. **Copy them onto a USB stick** (FAT32 or exFAT), into any folder. Music files with lyrics inside them count
-   too: MP3 (ID3 USLT plain, SYLT synced) and FLAC (LYRICS, UNSYNCEDLYRICS, SYNCEDLYRICS).
-3. **Plug it into the car** with Karaoke running. The car mounts the stick at `/media/<label>` for its own player;
-   Karaoke finds it in `/proc/mounts` (every 10 s), reads it (never writes to it) and copies the lyrics into its
-   cache, matched by artist and title as the car names the song (from an .lrc's `[ar:]`/`[ti:]` tags, else the
-   music file beside it, else the file name `Artist - Title.lrc`). The **Offline** page says how many it found.
-   The stick can come out afterwards: the lyrics show for those songs from any source (USB, Bluetooth, CarPlay,
-   Android Auto). Lyrics LRCLIB gave are kept over a stick's; *Read stick again* reads it once more.
-
-**Keep the lyrics to yourself.** Song lyrics are usually copyrighted, and LRCLIB's terms leave the rights to
-you: the files are for your own car. None are in this repository (`.gitignore` leaves out `*.lrc`, the tool
-won't write into a repository, and a test fails if one is added).
-
-**Not checked on a car yet:** whether the app may read the stick (an app runs as its own Linux user; the stick is
-mounted for the car's media player). The Offline page says so: *Can't read /media/...: EACCES* means it may not.
-
-**Internet from your phone (optional).** The head unit doesn't let apps out to the internet by itself, and Android Auto
+**Internet from your phone.** The head unit doesn't let apps out to the internet by itself, and Android Auto
 and CarPlay don't share the phone's internet with it. The MGU Store's **Internet uplink** (mgu-uplink) does,
 for the apps that ask for it. Karaoke asks (`"internet": true` in its `app.json`, which the build writes into
 its package as `"mguInternet": true`). Once the uplink is installed (the Store: its *Internet uplink* row),
