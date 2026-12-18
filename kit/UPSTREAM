@@ -13,3 +13,11 @@ Local changes:
   changes. (Flex Fuel reads bootmod3's marker, its control block and its ethanol RAM channel with it.)
 - kit/tools/build.py: app.json "internet": true writes "mguInternet": true into the package.json (the Store's internet
   uplink, mgu-uplink, lets such an app out to the internet).
+- kit/runtime/renderd.js: frame() skips a frame while more than 8 MB wait in the renderer's socket (a renderer that
+  stopped reading with its socket open made the app's memory grow without end; the next frame sent is whole).
+- kit/runtime/mgu.js, display.js, kit/tools/hu-stub.js: ctx.loop honours { maxFps } (it was ignored: page loops ran
+  about 60 times a second on the GPU renderer); the software path plays each frame into one kept canvas instead of a
+  new 3.3 MB one, and frame copies reuse their buffers; the file log tracks its size in memory.
+- kit/runtime/canvas.js, record.js, fonts.js, text-layout.js: faster quads, arcs and layer blits (only the pixels
+  between the edges; whole pixels at a time), font lookups and text recording, fitText results cached per surface.
+  Output byte-identical (fuzzed against the old kit).
